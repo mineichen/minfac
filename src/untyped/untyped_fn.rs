@@ -7,7 +7,7 @@ use crate::{
 use super::AutoFreePointer;
 
 #[repr(C)]
-pub struct UntypedFn<TS: Strategy + 'static> {
+pub(crate) struct UntypedFn<TS: Strategy + 'static> {
     result_type_id: TS::Id,
     factory_pointer: AnyPtr,
     context: AutoFreePointer,

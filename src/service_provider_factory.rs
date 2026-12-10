@@ -165,6 +165,26 @@ mod tests {
     }
 
     #[test]
+    fn alias_resolves_the_service_it_was_created_from_with_parent() {
+        let mut parent_collection = ServiceCollection::new();
+        parent_collection.register(|| 1u8);
+        let parent_provider = parent_collection
+            .build()
+            .expect("Building parent failed unexpectedly");
+
+        let mut child_collection = ServiceCollection::new();
+        child_collection.register(|| 2u8).alias(u16::from);
+        child_collection.register(|| 3u8);
+        let child_factory = child_collection
+            .with_parent(&parent_provider)
+            .build_factory::<()>()
+            .unwrap();
+        let child_provider = child_factory.build(());
+
+        assert_eq!(Some(2u16), child_provider.get());
+    }
+
+    #[test]
     fn uses_same_parent_arc_for_two_providers_from_the_same_child_factory() {
         let mut parent_provider = ServiceCollection::new();
         parent_provider.register_shared(|| Arc::new(AtomicI32::new(42)));

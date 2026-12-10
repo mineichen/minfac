@@ -70,3 +70,14 @@ fn depend_on_itself() {
         e => panic!("Unexpected result {e:?}"),
     }
 }
+
+#[test]
+fn alias_depending_on_its_dependent_should_trigger_cyclic_dependency() {
+    let mut col = ServiceCollection::new();
+    col.with::<Registered<u16>>()
+        .register(|x| x as u8)
+        .alias(u16::from);
+
+    let error = col.build().expect_err("Expected to return error");
+    assert!(matches!(error, BuildError::CyclicDependency { .. }));
+}

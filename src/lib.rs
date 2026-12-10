@@ -85,17 +85,26 @@ pub struct GenericServiceCollection<TS: Strategy + 'static> {
 
 /// Alias builder is used to register services, which depend on the previous service.
 /// This is especially useful, if the previous service contains an anonymous type like a lambda
-pub struct AliasBuilder<'a, T: ?Sized, TS: Strategy + 'static>(
-    Rc<RefCell<&'a mut GenericServiceCollection<TS>>>,
-    PhantomData<T>,
-);
+pub struct AliasBuilder<'a, T: ?Sized, TS: Strategy + 'static> {
+    collection: Rc<RefCell<&'a mut GenericServiceCollection<TS>>>,
+    /// Index in `producer_factories` of the producer, which is used to create all aliases
+    producer_idx: usize,
+    phantom: PhantomData<T>,
+}
 
 impl<'a, T: Identifyable<TS::Id>, TS: Strategy + 'static> AliasBuilder<'a, T, TS> {
+    /// Must be called right after pushing the producer of `T` to `col.producer_factories`
     fn new(col: &'a mut GenericServiceCollection<TS>) -> Self {
-        Self(Rc::new(RefCell::new(col)), PhantomData)
+        // Subtraction is safe because AliasBuilder cannot exist without a parent
+        let producer_idx = col.producer_factories.len() - 1;
+        Self {
+            collection: Rc::new(RefCell::new(col)),
+            producer_idx,
+            phantom: PhantomData,
+        }
     }
 
-    /// Registers an aliased service. The returned AliasBuilder refers to the new type
+    /// Registers an aliased service. The returned AliasBuilder refers to the new type.
     /// ``` rust
     /// let mut col = minfac::ServiceCollection::new();
     /// let mut i8alias = col.register(|| 1i8)
@@ -105,15 +114,126 @@ impl<'a, T: Identifyable<TS::Id>, TS: Strategy + 'static> AliasBuilder<'a, T, TS
     /// assert_eq!(Some(2i16), prov.get());
     /// assert_eq!(Some(4i32), prov.get());
     /// ```
+    ///
+    /// `creator` always receives the service this builder refers to, even if other services of
+    /// type `T` are registered afterwards. If later registrations should be able to replace it,
+    /// use `with::<Registered<T>>().register(creator)` instead, which resolves the last
+    /// registered service of type `T`.
+    /// ``` rust
+    /// use minfac::{Registered, ServiceCollection};
+    ///
+    /// let mut col = ServiceCollection::new();
+    /// col.register(|| 1u8).alias(u16::from);
+    /// col.with::<Registered<u8>>().register(u32::from);
+    /// col.register(|| 2u8); // Replaces the u8 for u32, but not for u16
+    /// let prov = col.build().unwrap();
+    /// assert_eq!(Some(1u16), prov.get());
+    /// assert_eq!(Some(2u32), prov.get());
+    /// ```
     pub fn alias<TNew: Identifyable<TS::Id>>(
         &mut self,
         creator: fn(T) -> TNew,
     ) -> AliasBuilder<'a, TNew, TS> {
-        self.0
-            .borrow_mut()
-            .with::<Registered<T>>()
-            .register(creator);
-        AliasBuilder::<_, TS>(self.0.clone(), PhantomData)
+        extern "C" fn factory<
+            T: Identifyable<TS::Id>,
+            TNew: Identifyable<TS::Id>,
+            TS: Strategy + 'static,
+        >(
+            outer_ctx: AutoFreePointer,
+            ctx: &mut UntypedFnFactoryContext<TS>,
+        ) -> InternalBuildResult<TS> {
+            extern "C" fn func<
+                T: Identifyable<TS::Id>,
+                TNew: Identifyable<TS::Id>,
+                TS: Strategy + 'static,
+            >(
+                provider: *const ServiceProvider<TS>,
+                outer_ctx: *const AutoFreePointer,
+            ) -> TNew {
+                // SAFETY: `UntypedFn::execute` passes a valid provider and the `AliasContext` created
+                // by `alias`, whose `source_position` refers to a producer of `T`
+                unsafe {
+                    let alias = &*((*outer_ctx).get_pointer() as *const AliasContext);
+                    let creator: fn(T) -> TNew = core::mem::transmute(alias.creator);
+                    creator(resolvable::resolve_unchecked::<TS, T>(
+                        &*provider,
+                        alias.source_position,
+                    ))
+                }
+            }
+            // SAFETY: `outer_ctx` is the `AliasContext` created by `alias`
+            let source_position =
+                unsafe { (*(outer_ctx.get_pointer() as *const AliasContext)).source_position };
+            debug_assert_ne!(source_position, usize::MAX, "source_position wasn't set");
+            ctx.cyclic_reference_candidates.insert(
+                type_name::<T>().into(),
+                FfiUsizeIterator::from_iter(core::iter::once(source_position)),
+            );
+            FfiOk(UntypedFn::create(func::<T, TNew, TS>, outer_ctx))
+        }
+
+        let mut collection = self.collection.borrow_mut();
+        let source = &mut collection.producer_factories[self.producer_idx];
+        let context = AutoFreePointer::boxed(AliasContext {
+            next: AliasList(source.aliases.0),
+            // Placeholder, which is replaced in set_source_position
+            // debug_assert a few lines above makes sure no usize::MAX is left
+            source_position: usize::MAX,
+            creator: creator as AnyPtr,
+        });
+        source.aliases.0 = context.get_pointer() as *mut AliasContext;
+        let factory = UntypedFnFactory {
+            creator: factory::<T, TNew, TS>,
+            context,
+        };
+        collection
+            .producer_factories
+            .push(ServiceProducer::<TS>::new::<TNew>(factory));
+
+        AliasBuilder {
+            collection: self.collection.clone(),
+            // Safe sub, because dependee has to be registered so it uses a slot
+            producer_idx: collection.producer_factories.len() - 1,
+            phantom: PhantomData,
+        }
+    }
+}
+
+/// Context of an alias. `validate_producers` sets `source_position`, once the final position of
+/// the aliased producer is known.
+#[repr(C)]
+struct AliasContext {
+    next: AliasList,
+    source_position: usize,
+    creator: AnyPtr,
+}
+
+/// Singly linked list of the `AliasContext`s of a producer. They are owned by the
+/// `UntypedFnFactory` of their alias.
+#[repr(transparent)]
+struct AliasList(*mut AliasContext);
+
+// SAFETY: `AliasList` doesn't own its `AliasContext`s. They are owned by producers of the same
+// collection and move together with it.
+unsafe impl Send for AliasList {}
+// SAFETY: `AliasContext`s can only be accessed through `&mut AliasList`.
+unsafe impl Sync for AliasList {}
+
+impl AliasList {
+    const EMPTY: Self = Self(core::ptr::null_mut());
+
+    /// Sets `source_position` of every `AliasContext` in the list. The list itself stays unchanged,
+    /// `&mut self` ensures exclusive access to the `AliasContext`s.
+    ///
+    /// # Safety
+    /// All `AliasContext`s in the list must be alive
+    unsafe fn set_source_position(&mut self, position: usize) {
+        let mut next = self.0;
+        // SAFETY: Guaranteed by the caller
+        while let Some(alias) = unsafe { next.as_mut() } {
+            alias.source_position = position;
+            next = alias.next.0;
+        }
     }
 }
 
@@ -121,6 +241,7 @@ impl<'a, T: Identifyable<TS::Id>, TS: Strategy + 'static> AliasBuilder<'a, T, TS
 struct ServiceProducer<TS: Strategy + 'static> {
     identifier: TS::Id,
     factory: UntypedFnFactory<TS>,
+    aliases: AliasList,
 }
 
 impl<TS: Strategy + 'static> ServiceProducer<TS> {
@@ -131,6 +252,7 @@ impl<TS: Strategy + 'static> ServiceProducer<TS> {
         Self {
             identifier: type_id,
             factory,
+            aliases: AliasList::EMPTY,
         }
     }
 }
@@ -378,7 +500,17 @@ impl<TS: Strategy + 'static> GenericServiceCollection<TS> {
 
         factories.sort_by_key(|a| a.identifier);
 
-        let types: FfiVec<_> = factories.iter().map(|f| f.identifier).collect();
+        // Aliases resolve the producer they were created from, which isn't necessarily the last
+        // one of its type. Its position is only known after sorting.
+        let types: FfiVec<_> = factories
+            .iter_mut()
+            .enumerate()
+            .map(|(pos, f)| {
+                // SAFETY: `AliasContext`s are owned by producers in `factories`, which are all alive
+                unsafe { f.aliases.set_source_position(pos) };
+                f.identifier
+            })
+            .collect();
 
         let mut cyclic_reference_candidates = CycleChecker::default();
         let producers = factories

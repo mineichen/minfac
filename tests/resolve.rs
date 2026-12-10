@@ -411,3 +411,51 @@ fn register_multiple_alias_per_type() {
     assert_eq!(Some(2i32), prov.get());
     assert_eq!(Some(4i64), prov.get());
 }
+
+#[test]
+fn alias_resolves_the_service_it_was_created_from() {
+    let mut col = ServiceCollection::new();
+    col.register(|| 1u8);
+    col.register(|| 2u8).alias(u16::from);
+    assert_eq!(Some(2u16), col.build().unwrap().get());
+}
+
+#[test]
+fn alias_resolves_the_service_it_was_created_from_if_not_last() {
+    let mut col = ServiceCollection::new();
+    col.register(|| 2u8).alias(u16::from);
+    col.register(|| 1u8);
+    assert_eq!(Some(2u16), col.build().unwrap().get());
+}
+
+#[test]
+fn chained_alias_resolves_the_alias_it_was_created_from_if_not_last() {
+    let mut col = ServiceCollection::new();
+    col.register(|| 2u8).alias(u16::from).alias(u32::from);
+    col.register(|| 1u16);
+    col.register(|| 1u8);
+    let prov = col.build().unwrap();
+    assert_eq!(Some(2u32), prov.get());
+    assert_eq!(Some(1u16), prov.get());
+}
+
+#[test]
+fn shared_alias_resolves_the_instance_of_its_source() {
+    let mut col = ServiceCollection::new();
+    col.register_shared(|| Arc::new(1i32))
+        .alias(|a| a as Arc<dyn core::any::Any + Send + Sync>);
+    col.register_shared(|| Arc::new(2i32));
+    let prov = col.build().unwrap();
+    let source = prov.get_all::<Arc<i32>>().next().unwrap();
+    let alias = prov.get::<Arc<dyn core::any::Any + Send + Sync>>().unwrap();
+    assert!(Arc::ptr_eq(
+        &(source as Arc<dyn core::any::Any + Send + Sync>),
+        &alias
+    ));
+}
+
+#[test]
+fn service_collection_is_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<ServiceCollection>();
+}

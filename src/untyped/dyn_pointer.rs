@@ -4,7 +4,7 @@ use super::super::AnyPtr;
 
 #[repr(C)]
 #[cfg_attr(feature = "stable_abi", derive(abi_stable::StableAbi))]
-pub struct AutoFreePointer {
+pub(crate) struct AutoFreePointer {
     dropper: extern "C" fn(outer_context: AnyPtr),
     context: AnyPtr,
 }

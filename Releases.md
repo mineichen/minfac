@@ -1,3 +1,9 @@
+# 0.1.7
+
+- Fix: `AliasBuilder::alias` resolves the service it was created from. Previously, it resolved the last registered service of that type, so registering another service of the same type afterwards changed what the alias returned.
+  Breaking: Code relying on the old behavior changes silently. Since most things are registered only once, it's expected that `.alias()` will behave the same, and it would have been reported as unexpected behaviour if relied on that.
+  The fix changes the memory layout of `ServiceCollection`, but since it is not ffi-safe throughout, this was not yet guaranteed.
+
 # 0.1.6
 
 - Remove all usages of `stable_abi`, as some of it's dependencies are outdated/unmaintained and cause long build times
