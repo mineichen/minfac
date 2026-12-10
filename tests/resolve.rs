@@ -32,9 +32,8 @@ fn drop_service_provider_with_existing_shared_registered_on_panic_is_recoverable
 }
 
 #[test]
-#[should_panic(
-    expected = "Some instances outlived their ServiceProvider: [alloc::sync::Arc<i32> (remaining 1)]"
-)]
+// The path of `type_name` isn't stable, e.g. `alloc::sync::Arc` became `alloc::rcs::arc::Arc`
+#[should_panic(expected = "Arc<i32> (remaining 1)]")]
 fn drop_service_provider_with_existing_shared_registered_is_panicking() {
     let outer;
     {

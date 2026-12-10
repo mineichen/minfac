@@ -9,6 +9,7 @@ categories = ["config"]
 readme = "README.md"
 license = "MIT"
 edition = "2021"
+rust-version = "1.81"
 
 [dependencies]
 abi_stable = { version = "0.11", default-features = false, optional = true } 
