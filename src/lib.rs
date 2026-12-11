@@ -1,3 +1,23 @@
+// The following is a trick to get valid links both on the github/crates.io README page and in docs.rs
+// The downside is that the whole list needs to be kept up to date with changes to the README.md
+/*!
+[ServiceCollection::with]: ServiceCollection::with
+[`Resolvable`]: Resolvable
+[`ServiceCollection::build_factory`]: ServiceCollection::build_factory
+[`ServiceCollection::build`]: ServiceCollection::build
+[`ServiceCollection::new`]: ServiceCollection::new
+[`ServiceCollection::register()`]: ServiceCollection::register()
+[`ServiceCollection::register_instance()`]: ServiceCollection::register_instance()
+[`ServiceCollection::register_shared()`]: ServiceCollection::register_shared()
+[`ServiceCollection::register_with`]: ServiceCollection::register_with
+[`ServiceCollection`]: ServiceCollection
+[`ServiceProviderFactory::build`]: ServiceProviderFactory::build
+[`ServiceProviderFactory`]: ServiceProviderFactory
+[`ServiceProvider`]: ServiceProvider
+[`WeakServiceProvider`]: WeakServiceProvider
+[`Registered<T>`]: Registered
+[`AllRegistered<T>`]: AllRegistered
+*/
 #![doc = include_str!("../README.md")]
 #![cfg_attr(not(feature = "std"), no_std)]
 extern crate alloc;
